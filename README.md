@@ -27,8 +27,8 @@ Intended to help with developing Recipe modules which take dependencies or other
 
 ## What's included
 
-The BOM manages the modules from the repositories below, where each arrow points from a repository to the ones that depend on it.
-The [published page](https://openrewrite.github.io/rewrite-recipe-bom/) also lists the order to build them in from source.
+The BOM manages the modules from the repositories below, in the order to build them from source; a line runs down from each repository to the ones that depend on it.
+The [published page](https://openrewrite.github.io/rewrite-recipe-bom/) traces the dependencies of the repository you point at.
 
 [![Dependencies between the repositories behind rewrite-recipe-bom](https://openrewrite.github.io/rewrite-recipe-bom/dependencies.svg)](https://openrewrite.github.io/rewrite-recipe-bom/)
 
