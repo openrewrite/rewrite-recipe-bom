@@ -3,7 +3,6 @@ import nebula.plugin.contacts.ContactsExtension
 
 plugins {
     base
-    id("org.openrewrite.dependency-check")
     id("com.netflix.nebula.contacts")
     id("com.netflix.nebula.info")
 }
