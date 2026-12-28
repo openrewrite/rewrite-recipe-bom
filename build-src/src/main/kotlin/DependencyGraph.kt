@@ -14,14 +14,9 @@ import java.time.LocalDate
 import javax.inject.Inject
 import javax.xml.parsers.DocumentBuilderFactory
 
-/// Writes the dependencies between the GitHub repositories behind the modules in this BOM as a Graphviz
-/// `dependencies.dot`, ranked by build round, next to an `index.html` that lists the build order.
+/// Writes the dependencies between the GitHub repositories behind the modules in this BOM as a
+/// `dependencies.svg` in build order, and as an `index.html` that traces the dependencies of a repository on hover.
 abstract class DependencyGraph : DefaultTask() {
-
-    enum class License(val pomName: String, val title: String, val color: String) {
-        APACHE("Apache", "Apache License 2.0", "#ffffff"),
-        MSAL("Moderne Source Available", "Moderne Source Available License", "#e4e4e4"),
-    }
 
     companion object {
         private val GITHUB_REPOSITORY = Regex("github\\.com/([^/]+/[^/.]+)")
@@ -56,6 +51,8 @@ abstract class DependencyGraph : DefaultTask() {
         val repositoryByModule = poms.mapValues { (module, pom) -> repository(module, pom) }
         val licenses = poms.entries.groupBy({ repositoryByModule.getValue(it.key) }, { license(it.key, it.value) })
             .mapValues { (_, licenses) -> licenses.toSortedSet() }
+        val descriptions = poms.entries.groupBy({ repositoryByModule.getValue(it.key) }, { text(it.value, "description") })
+            .mapValues { (_, descriptions) -> descriptions.firstNotNullOfOrNull { it } ?: "" }
         val versions = components.groupBy({ repositoryByModule.getValue(module(it)) }, { it.moduleVersion!!.version })
             .mapValues { (_, versions) -> versions.toSortedSet() }
         val bomRepositories = api.map { repositoryByModule.getValue(it.substringBeforeLast(':')) }.toSet()
@@ -74,10 +71,15 @@ abstract class DependencyGraph : DefaultTask() {
         ADDITIONAL_DEPENDENCIES.forEach { (repository, dependencies) -> graph[repository]?.addAll(dependencies) }
         removeTransitiveDependencies(graph)
 
-        val rounds = rounds(graph)
+        val rounds = rounds(graph).map { round ->
+            round.map {
+                Repository(it, descriptions.getValue(it), versions.getValue(it), licenses.getValue(it), graph.getValue(it))
+            }.sortedBy { it.name }
+        }
+        val svg = CommitGraph(rounds).svg()
         val directory = outputDirectory.get().asFile
-        directory.resolve("dependencies.dot").writeText(dot(graph, rounds, licenses, versions))
-        directory.resolve("index.html").writeText(html(rounds, licenses))
+        directory.resolve("dependencies.svg").writeText(svg)
+        directory.resolve("index.html").writeText(html(svg))
         logger.lifecycle("Wrote ${graph.size} repositories in ${rounds.size} build rounds to $directory")
     }
 
@@ -103,66 +105,64 @@ abstract class DependencyGraph : DefaultTask() {
         return graph.keys.groupBy { round(it) }.toSortedMap().values.toList()
     }
 
-    private fun dot(
-        graph: Map<String, Set<String>>,
-        rounds: List<List<String>>,
-        licenses: Map<String, Set<License>>,
-        versions: Map<String, Set<String>>,
-    ) = buildString {
-        appendLine("digraph dependencies {")
-        appendLine("  rankdir=LR; ranksep=1; nodesep=0.15; fontname=Helvetica; fontsize=11;")
-        appendLine("  label=\"Apache License 2.0: white    Moderne Source Available License: gray    Both: striped\";")
-        appendLine("  node [shape=box, style=\"rounded,filled\", fontname=Helvetica, fontsize=11];")
-        appendLine("  edge [color=\"#9a9a9a\", arrowsize=0.6];")
-        rounds.forEach { round ->
-            appendLine("  { rank=same; ${round.joinToString(" ") { "\"$it\";" }} }")
-        }
-        graph.keys.forEach {
-            val colors = licenses.getValue(it).map { license -> license.color }
-            val style = if (colors.size > 1) "style=striped, " else ""
-            val release = versions.getValue(it).singleOrNull()?.let { version -> "/releases/tag/v$version" } ?: ""
-            appendLine("  \"$it\" [label=\"${it.substringAfter('/')}\\n${versions.getValue(it).joinToString(", ")}\", ${style}fillcolor=\"${colors.joinToString(":")}\", " +
-                    "tooltip=\"$it (${licenses.getValue(it).joinToString(" and ") { license -> license.title }})\", " +
-                    "URL=\"https://github.com/$it$release\", target=\"_top\"];")
-        }
-        graph.forEach { (repository, dependencies) ->
-            dependencies.forEach { appendLine("  \"$it\" -> \"$repository\";") }
-        }
-        appendLine("}")
-    }
-
-    private fun html(rounds: List<List<String>>, licenses: Map<String, Set<License>>) = """
+    private fun html(svg: String) = """
         |<!doctype html>
         |<html lang="en">
         |<head>
         |<meta charset="utf-8">
+        |<meta name="viewport" content="width=device-width, initial-scale=1">
         |<title>What's in rewrite-recipe-bom</title>
         |<style>
-        |body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.5; }
+        |body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.5; color: #1c1c1c; background: #fff; }
+        |h1 { margin: 0; }
+        |p { max-width: 50rem; }
         |a { color: inherit; }
-        |object { max-width: 100%; }
-        |.repository { padding: 0 .3em; border: 1px solid #999; border-radius: 4px; white-space: nowrap; }
-        |${License.entries.joinToString("\n") { ".${it.name.lowercase()} { background: ${it.color}; }" }}
-        |.apache.msal { background: repeating-linear-gradient(90deg, ${License.APACHE.color} 0 .5em, ${License.MSAL.color} .5em 1em); }
+        |.graph { overflow-x: auto; }
+        |.graph svg { display: block; max-width: 100%; min-width: 60rem; height: auto; }
+        |.repository, .dependency { transition: opacity .12s; }
+        |.tracing .repository:not(.traced) { opacity: .25; }
+        |.tracing .dependency:not(.traced) { opacity: .1; }
         |</style>
         |</head>
         |<body>
         |<h1>What's in rewrite-recipe-bom</h1>
         |<p>The repositories whose modules <a href="https://github.com/openrewrite/rewrite-recipe-bom">rewrite-recipe-bom</a>
-        |manages, and how they depend on one another, as of ${LocalDate.now()}. An arrow points from a repository to the ones that depend on it.</p>
-        |<object type="image/svg+xml" data="dependencies.svg">dependencies.svg</object>
-        |<h2>Build order</h2>
-        |<p>To build these repositories from source, go round by round: each round only depends on earlier rounds, so the repositories within a round can be built in any order.</p>
-        |<ol start="0">
-        |${rounds.joinToString("\n") { round -> "<li>${round.joinToString(", ") { link(it, licenses.getValue(it)) }}</li>" }}
-        |</ol>
+        |manages, as of ${LocalDate.now()}. A line runs down from each repository to the ones that depend on it;
+        |the repositories with the most dependents have their own color. Point at a repository to trace everything it needs and everything that needs it.</p>
+        |<p>To build these repositories from source, go from top to bottom. Each round only depends on earlier rounds, so the repositories within a round can be built in any order.</p>
+        |<div class="graph">
+        |$svg</div>
+        |<script>
+        |const graph = document.querySelector('.graph');
+        |const repositories = [...graph.querySelectorAll('.repository')];
+        |const dependencies = [...graph.querySelectorAll('.dependency')];
+        |function trace(id, from, to) {
+        |  const ids = new Set([id]);
+        |  const lines = new Set();
+        |  for (const current of ids) {
+        |    for (const line of dependencies.filter(line => line.dataset[from] === current)) {
+        |      lines.add(line);
+        |      ids.add(line.dataset[to]);
+        |    }
+        |  }
+        |  return [ids, lines];
+        |}
+        |function highlight(event) {
+        |  const id = event.target.closest('.repository')?.dataset.id;
+        |  const [needs, needsLines] = trace(id, 'to', 'from');
+        |  const [neededBy, neededByLines] = trace(id, 'from', 'to');
+        |  graph.classList.toggle('tracing', id !== undefined);
+        |  repositories.forEach(it => it.classList.toggle('traced', needs.has(it.dataset.id) || neededBy.has(it.dataset.id)));
+        |  dependencies.forEach(it => it.classList.toggle('traced', needsLines.has(it) || neededByLines.has(it)));
+        |}
+        |graph.addEventListener('pointerover', highlight);
+        |graph.addEventListener('focusin', highlight);
+        |graph.addEventListener('pointerleave', () => graph.classList.remove('tracing'));
+        |graph.addEventListener('focusout', () => graph.classList.remove('tracing'));
+        |</script>
         |</body>
         |</html>
         |""".trimMargin()
-
-    private fun link(repository: String, licenses: Set<License>) =
-        "<a class=\"repository ${licenses.joinToString(" ") { it.name.lowercase() }}\" href=\"https://github.com/$repository\">" +
-                "${repository.substringAfter('/')}</a>"
 
     /// Reads every POM in a single resolution, rather than one round trip per module
     private fun poms(components: Collection<ResolvedComponentResult>): Map<String, Element> {

@@ -28,11 +28,6 @@ jobs:
 
       - run: ./gradlew --build-cache dependencyGraph
 
-      - run: |
-          sudo apt-get update
-          sudo apt-get install --yes graphviz
-          dot -Tsvg build/dependency-graph/dependencies.dot -o build/dependency-graph/dependencies.svg
-
       - uses: actions/upload-pages-artifact@v5
         with:
           path: build/dependency-graph
